@@ -5,6 +5,7 @@ use std::{
 };
 
 use chrono::{DateTime, Utc};
+use rusqlite::{params, Connection, OptionalExtension, Row};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -17,38 +18,75 @@ pub struct Note {
   pub updated_at: DateTime<Utc>,
 }
 
-#[derive(Debug, Default, Clone, Serialize, Deserialize)]
+impl Note {
+  fn from_row(row: &Row) -> rusqlite::Result<Self> {
+    let created_at_str: String = row.get(3)?;
+    let updated_at_str: String = row.get(4)?;
+    
+    let created_at = DateTime::parse_from_rfc3339(&created_at_str)
+      .map(|dt| dt.with_timezone(&Utc))
+      .map_err(|e| rusqlite::Error::FromSqlConversionFailure(3, rusqlite::types::Type::Text, Box::new(e)))?;
+    
+    let updated_at = DateTime::parse_from_rfc3339(&updated_at_str)
+      .map(|dt| dt.with_timezone(&Utc))
+      .map_err(|e| rusqlite::Error::FromSqlConversionFailure(4, rusqlite::types::Type::Text, Box::new(e)))?;
+
+    Ok(Self {
+      id: row.get(0)?,
+      title: row.get(1)?,
+      content: row.get(2)?,
+      created_at,
+      updated_at,
+    })
+  }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 struct NotesFile {
   notes: Vec<Note>,
 }
 
 pub struct NoteStore {
-  storage_path: PathBuf,
-  notes: Vec<Note>,
+  conn: Connection,
 }
 
 impl NoteStore {
-  pub fn load(storage_path: PathBuf) -> io::Result<Self> {
-    if let Some(parent) = storage_path.parent() {
+  pub fn load(db_path: PathBuf) -> io::Result<Self> {
+    if let Some(parent) = db_path.parent() {
       fs::create_dir_all(parent)?;
     }
 
-    let notes = match fs::read_to_string(&storage_path) {
-      Ok(raw) => match serde_json::from_str::<NotesFile>(&raw) {
-        Ok(file) => file.notes,
-        Err(_) => Vec::new(),
-      },
-      Err(err) if err.kind() == io::ErrorKind::NotFound => Vec::new(),
-      Err(err) => return Err(err),
-    };
+    let conn = Connection::open(&db_path)
+      .map_err(|e| io::Error::new(io::ErrorKind::Other, format!("sqlite open failed: {}", e)))?;
 
-    Ok(Self { storage_path, notes })
+    conn
+      .execute(
+        "CREATE TABLE IF NOT EXISTS notes (
+          id TEXT PRIMARY KEY,
+          title TEXT NOT NULL,
+          content TEXT NOT NULL,
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL
+        )",
+        [],
+      )
+      .map_err(|e| io::Error::new(io::ErrorKind::Other, format!("create table failed: {}", e)))?;
+
+    Ok(Self { conn })
   }
 
   pub fn list(&self) -> Vec<Note> {
-    let mut notes = self.notes.clone();
-    notes.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
-    notes
+    let mut stmt = match self.conn.prepare(
+      "SELECT id, title, content, created_at, updated_at FROM notes ORDER BY updated_at DESC",
+    ) {
+      Ok(stmt) => stmt,
+      Err(_) => return Vec::new(),
+    };
+
+    stmt
+      .query_map([], Note::from_row)
+      .map(|rows| rows.flatten().collect())
+      .unwrap_or_default()
   }
 
   pub fn search(&self, query: &str) -> Vec<Note> {
@@ -57,16 +95,20 @@ impl NoteStore {
       return self.list();
     }
 
-    let mut notes: Vec<Note> = self
-      .notes
-      .iter()
-      .cloned()
-      .filter(|n| {
-        n.title.to_lowercase().contains(&q) || n.content.to_lowercase().contains(&q)
-      })
-      .collect();
-    notes.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
-    notes
+    let like_query = format!("%{}%", q);
+    let mut stmt = match self.conn.prepare(
+      "SELECT id, title, content, created_at, updated_at FROM notes 
+       WHERE LOWER(title) LIKE ? OR LOWER(content) LIKE ? 
+       ORDER BY updated_at DESC",
+    ) {
+      Ok(stmt) => stmt,
+      Err(_) => return Vec::new(),
+    };
+
+    stmt
+      .query_map(params![like_query, like_query], Note::from_row)
+      .map(|rows| rows.flatten().collect())
+      .unwrap_or_default()
   }
 
   pub fn create(&mut self, title: Option<String>, content: Option<String>) -> io::Result<Note> {
@@ -82,45 +124,99 @@ impl NoteStore {
       updated_at: now,
     };
 
-    self.notes.push(note.clone());
-    self.save()?;
+    self
+      .conn
+      .execute(
+        "INSERT INTO notes (id, title, content, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5)",
+        params![
+          note.id,
+          note.title,
+          note.content,
+          note.created_at.to_rfc3339(),
+          note.updated_at.to_rfc3339()
+        ],
+      )
+      .map_err(|e| io::Error::new(io::ErrorKind::Other, format!("insert failed: {}", e)))?;
+
     Ok(note)
   }
 
   pub fn update(&mut self, id: &str, title: Option<String>, content: String) -> io::Result<Note> {
     let now = Utc::now();
-    let idx = self
-      .notes
-      .iter()
-      .position(|n| n.id == id)
-      .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "note not found"))?;
-
     let next_title = normalize_title(title, &content);
-    self.notes[idx].title = next_title;
-    self.notes[idx].content = content;
-    self.notes[idx].updated_at = now;
 
-    let note = self.notes[idx].clone();
-    self.save()?;
-    Ok(note)
+    let exists = self
+      .conn
+      .query_row("SELECT 1 FROM notes WHERE id = ?1", params![id], |_| Ok(()))
+      .optional()
+      .map_err(|e| io::Error::new(io::ErrorKind::Other, format!("query failed: {}", e)))?;
+
+    if exists.is_none() {
+      return Err(io::Error::new(io::ErrorKind::NotFound, "note not found"));
+    }
+
+    self
+      .conn
+      .execute(
+        "UPDATE notes SET title = ?1, content = ?2, updated_at = ?3 WHERE id = ?4",
+        params![next_title, content, now.to_rfc3339(), id],
+      )
+      .map_err(|e| io::Error::new(io::ErrorKind::Other, format!("update failed: {}", e)))?;
+
+    Ok(Note {
+      id: id.to_string(),
+      title: next_title,
+      content,
+      created_at: now,
+      updated_at: now,
+    })
   }
 
   pub fn delete(&mut self, id: &str) -> io::Result<bool> {
-    let before = self.notes.len();
-    self.notes.retain(|n| n.id != id);
-    let deleted = self.notes.len() != before;
-    if deleted {
-      self.save()?;
-    }
-    Ok(deleted)
+    let changes = self
+      .conn
+      .execute("DELETE FROM notes WHERE id = ?1", params![id])
+      .map_err(|e| io::Error::new(io::ErrorKind::Other, format!("delete failed: {}", e)))?;
+
+    Ok(changes > 0)
   }
 
-  fn save(&self) -> io::Result<()> {
-    let file = NotesFile {
-      notes: self.notes.clone(),
-    };
-    let raw = serde_json::to_string_pretty(&file).unwrap_or_else(|_| "{\"notes\":[]}".into());
-    atomic_write(&self.storage_path, raw.as_bytes())
+  pub fn import_notes(&mut self, notes: Vec<Note>) -> io::Result<()> {
+    for note in notes {
+      let exists = self
+        .conn
+        .query_row("SELECT 1 FROM notes WHERE id = ?1", params![note.id], |_| Ok(()))
+        .optional()
+        .map_err(|e| io::Error::new(io::ErrorKind::Other, format!("query failed: {}", e)))?;
+
+      if exists.is_none() {
+        self
+          .conn
+          .execute(
+            "INSERT INTO notes (id, title, content, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![
+              note.id,
+              note.title,
+              note.content,
+              note.created_at.to_rfc3339(),
+              note.updated_at.to_rfc3339()
+            ],
+          )
+          .map_err(|e| io::Error::new(io::ErrorKind::Other, format!("import failed: {}", e)))?;
+      }
+    }
+    Ok(())
+  }
+}
+
+pub fn read_json_notes(json_path: &Path) -> io::Result<Vec<Note>> {
+  match fs::read_to_string(json_path) {
+    Ok(raw) => match serde_json::from_str::<NotesFile>(&raw) {
+      Ok(file) => Ok(file.notes),
+      Err(_) => Ok(Vec::new()),
+    },
+    Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(Vec::new()),
+    Err(err) => Err(err),
   }
 }
 
@@ -138,19 +234,3 @@ fn normalize_title(explicit: Option<String>, content: &str) -> String {
     first_line.chars().take(80).collect()
   }
 }
-
-fn atomic_write(path: &Path, bytes: &[u8]) -> io::Result<()> {
-  if let Some(parent) = path.parent() {
-    fs::create_dir_all(parent)?;
-  }
-
-  let tmp_path = path.with_extension("tmp");
-  fs::write(&tmp_path, bytes)?;
-
-  if path.exists() {
-    let _ = fs::remove_file(path);
-  }
-  fs::rename(tmp_path, path)?;
-  Ok(())
-}
-

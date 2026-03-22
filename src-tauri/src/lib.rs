@@ -30,7 +30,7 @@ fn create_note(
   let mut store = state.store.lock().map_err(|_| "lock poisoned")?;
   store
     .create(title, content)
-    .map_err(|e| format!("create failed: {e}"))
+    .map_err(|e| format!("create failed: {}", e))
 }
 
 #[tauri::command]
@@ -43,7 +43,7 @@ fn update_note(
   let mut store = state.store.lock().map_err(|_| "lock poisoned")?;
   store
     .update(&id, title, content)
-    .map_err(|e| format!("update failed: {e}"))
+    .map_err(|e| format!("update failed: {}", e))
 }
 
 #[tauri::command]
@@ -51,7 +51,7 @@ fn delete_note(state: tauri::State<'_, AppState>, id: String) -> Result<bool, St
   let mut store = state.store.lock().map_err(|_| "lock poisoned")?;
   store
     .delete(&id)
-    .map_err(|e| format!("delete failed: {e}"))
+    .map_err(|e| format!("delete failed: {}", e))
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -66,8 +66,26 @@ pub fn run() {
         )?;
       }
 
-      let storage_path = notes_storage_path(app.handle())?;
-      let store = NoteStore::load(storage_path).map_err(tauri::Error::Io)?;
+      let db_path = notes_db_path(app.handle())?;
+      let mut store = NoteStore::load(db_path.clone()).map_err(tauri::Error::Io)?;
+      
+      // 迁移旧数据
+      let json_path = notes_json_path(app.handle())?;
+      if json_path.exists() {
+        match notes::read_json_notes(&json_path) {
+          Ok(old_notes) => {
+            if !old_notes.is_empty() {
+              if let Err(e) = store.import_notes(old_notes) {
+                eprintln!("Failed to import old notes: {}", e);
+              }
+            }
+          }
+          Err(e) => {
+            eprintln!("Failed to read old notes: {}", e);
+          }
+        }
+      }
+
       app.manage(AppState {
         store: Mutex::new(store),
       });
@@ -84,7 +102,12 @@ pub fn run() {
     .expect("error while running tauri application");
 }
 
-fn notes_storage_path(app: &tauri::AppHandle) -> Result<PathBuf, tauri::Error> {
+fn notes_db_path(app: &tauri::AppHandle) -> Result<PathBuf, tauri::Error> {
+  let dir = app.path().app_data_dir()?;
+  Ok(dir.join("notes.db"))
+}
+
+fn notes_json_path(app: &tauri::AppHandle) -> Result<PathBuf, tauri::Error> {
   let dir = app.path().app_data_dir()?;
   Ok(dir.join("notes.json"))
 }
