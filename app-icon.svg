@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg width="1024" height="1024" viewBox="0 0 1024 1024" fill="none" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <linearGradient id="bg" x1="160" y1="96" x2="864" y2="928" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#2563EB"/>
+      <stop offset="1" stop-color="#7C3AED"/>
+    </linearGradient>
+    <linearGradient id="pencil" x1="560" y1="640" x2="860" y2="880" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#F59E0B"/>
+      <stop offset="1" stop-color="#FB7185"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Background -->
+  <rect x="64" y="64" width="896" height="896" rx="220" fill="url(#bg)"/>
+
+  <!-- Note sheet -->
+  <path d="M324 256C298.49 256 278 276.49 278 302V722C278 747.51 298.49 768 324 768H640C665.51 768 686 747.51 686 722V384L558 256H324Z" fill="white" fill-opacity="0.96"/>
+  <path d="M558 256V362C558 378.568 571.432 392 588 392H686" fill="#EEF2FF"/>
+
+  <!-- Lines -->
+  <rect x="330" y="440" width="310" height="22" rx="11" fill="#E5E7EB"/>
+  <rect x="330" y="500" width="270" height="22" rx="11" fill="#E5E7EB"/>
+  <rect x="330" y="560" width="300" height="22" rx="11" fill="#E5E7EB"/>
+
+  <!-- Pencil -->
+  <path d="M760 520L868 628C882.912 642.912 882.912 667.088 868 682L708 842C702.343 847.657 694.9 851 687 851H616C605.507 851 597 842.493 597 832V761C597 753.1 600.343 745.657 606 740L760 586C745.657 571.657 745.657 548.343 760 534L760 520Z" fill="url(#pencil)"/>
+  <path d="M606 740L760 586L822 648L668 802H635C619.536 802 607 789.464 607 774V741C607 740.667 606.333 740.333 606 740Z" fill="#111827" fill-opacity="0.12"/>
+  <path d="M868 628L822 674L760 612L806 566L868 628Z" fill="#111827" fill-opacity="0.14"/>
+</svg>
+
