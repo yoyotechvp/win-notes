@@ -66,8 +66,8 @@ pub fn run() {
         )?;
       }
 
-      let storage_path = notes_storage_path(app.handle())?;
-      let store = NoteStore::load(storage_path).map_err(tauri::Error::Io)?;
+      let (db_path, json_path) = notes_storage_paths(app.handle())?;
+      let store = NoteStore::load(db_path, json_path).map_err(tauri::Error::Io)?;
       app.manage(AppState {
         store: Mutex::new(store),
       });
@@ -84,7 +84,7 @@ pub fn run() {
     .expect("error while running tauri application");
 }
 
-fn notes_storage_path(app: &tauri::AppHandle) -> Result<PathBuf, tauri::Error> {
+fn notes_storage_paths(app: &tauri::AppHandle) -> Result<(PathBuf, PathBuf), tauri::Error> {
   let dir = app.path().app_data_dir()?;
-  Ok(dir.join("notes.json"))
+  Ok((dir.join("notes.db"), dir.join("notes.json")))
 }
